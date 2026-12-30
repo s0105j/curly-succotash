@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src 'self'; form-action 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Reel">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Reel</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#000;color:#f5f2ee;font:16px -apple-system,system-ui,sans-serif;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{background:#26231f;border:0;border-radius:12px;padding:11px 16px;cursor:pointer}
+button.main{background:#e8d9c2;color:#1c1814;font-weight:600}
+button.on{background:#e8d9c2;color:#1c1814}
+[hidden]{display:none!important}
+#app{position:fixed;inset:0;display:flex;flex-direction:column}
+main{flex:1;position:relative;min-height:0}
+nav{display:flex;padding:6px 8px calc(6px + env(safe-area-inset-bottom));gap:8px}
+nav button{flex:1;background:none;color:#8d867d}
+nav button.on{background:#26231f;color:#f5f2ee}
+.page{position:absolute;inset:0;overflow-y:auto;padding:calc(16px + env(safe-area-inset-top)) 16px 24px}
+h1{font-size:28px;margin-bottom:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.card{display:flex;align-items:center;gap:12px;background:#171512;border-radius:14px;padding:10px;margin-bottom:10px}
+.card .t{flex:1;min-width:0}
+.card .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card small,.note{color:#8d867d;font-size:13px}
+.card img,.ph{width:52px;height:68px;border-radius:8px;object-fit:cover;background:#2c2823;flex:none}
+#feed{position:absolute;inset:0;overflow-y:scroll;scroll-snap-type:y mandatory;overscroll-behavior:contain}
+.slide{height:100%;position:relative;scroll-snap-align:start;scroll-snap-stop:always;background:#000}
+.slide>img,.slide>video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.cap{position:absolute;left:14px;right:80px;bottom:22px;text-shadow:0 1px 4px #000;pointer-events:none;z-index:2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#side{position:absolute;right:8px;bottom:22px;display:flex;flex-direction:column;gap:8px;z-index:3}
+#side button{width:62px;padding:9px 0;font-size:12px;background:#000a}
+#side button.on{background:#e8d9c2}
+#where{position:absolute;top:calc(10px + env(safe-area-inset-top));left:12px;z-index:3;background:#000a;font-size:14px}
+#bar{position:absolute;left:0;right:0;bottom:0;width:100%;height:16px;z-index:3;accent-color:#e8d9c2}
+#big{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:3;background:#000b}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;height:100%;text-align:center;padding:30px}
+dialog{margin:auto;width:min(92vw,360px);border:0;border-radius:18px;background:#1d1a17;color:#f5f2ee;padding:18px;max-height:80vh}
+dialog::backdrop{background:#000b}
+dialog h2{font-size:18px;margin-bottom:12px}
+dialog button{width:100%;margin-top:8px}
+dialog input,dialog select{width:100%;background:#000;border:1px solid #3a352f;border-radius:10px;padding:11px;margin-top:4px}
+#toast{position:fixed;top:calc(64px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#e8d9c2;color:#1c1814;padding:10px 16px;border-radius:12px;z-index:9;width:max-content;max-width:90vw;text-align:center}
+</style>
+</head>
+<body>
+<div id="app">
+<main>
+  <section id="feedPage">
+    <div id="feed"></div>
+    <button id="where" hidden></button>
+    <div id="side" hidden>
+      <button id="bAuto">Autoplay</button>
+      <button id="bNext">Auto-skip</button>
+      <button id="bLoop">Loop</button>
+      <button id="bSound">Sound</button>
+      <button id="bShare">Share</button>
+      <button id="bMore">More</button>
+    </div>
+    <input id="bar" type="range" min="0" max="1000" value="0" aria-label="Position in video" hidden>
+    <button id="big" hidden></button>
+  </section>
+  <section id="albumPage" class="page" hidden></section>
+</main>
+<nav><button id="tFeed" class="on">Watch</button><button id="tAlbums">Albums</button></nav>
+</div>
+<input id="pick" type="file" accept="video/*" multiple hidden>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+let db, videos = [], albums = [], unlocked = false, showHidden = false;
+let filter = null, list = [], current = -1, currentFile = null, url = null, token = 0, target = null;
+const prefs = Object.assign({auto:true,next:false,loop:true,muted:false},
+  JSON.parse(localStorage.getItem('reel-prefs') || '{}'));
+const savePrefs = () => localStorage.setItem('reel-prefs', JSON.stringify(prefs));
+
+/* storage */
+const req = r => new Promise((ok,no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const store = (n,m='readonly') => db.transaction(n,m).objectStore(n);
+function write(names, fn){
+  return new Promise((ok,no) => {
+    const tx = db.transaction(names,'readwrite');
+    tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error);
+    fn(tx);
+  });
+}
+async function load(){
+  videos = (await req(store('videos').getAll())).sort((a,b) => b.added - a.added);
+  albums = (await req(store('albums').getAll())).sort((a,b) => a.name.localeCompare(b.name));
+}
+async function fileFor(v){
+  const blob = await req(store('files').get(v.id));
+  return new File([blob], v.name, {type: v.type});
+}
+
+/* little UI helpers */
+function el(tag, props, ...kids){
+  const e = Object.assign(document.createElement(tag), props || {});
+  e.append(...kids.filter(Boolean));
+  return e;
+}
+let toastTimer;
+function toast(msg){
+  $('#toast').textContent = msg; $('#toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').hidden = true, 3500);
+}
+function dialog(title, ...kids){
+  const d = $('#dlg');
+  if (d.open) d.close();
+  d.replaceChildren(el('h2',{textContent:title}), ...kids,
+    el('button',{textContent:'Cancel', onclick:() => d.close()}));
+  d.showModal();
+}
+const action = (label, fn, main) => el('button',{textContent:label, className:main?'main':'', onclick:() => { $('#dlg').close(); fn(); }});
+function ask(title, value, done, type='text'){
+  const i = el('input',{type, value, maxLength:60});
+  if (type === 'password') i.inputMode = 'numeric';
+  const go = () => { const v = i.value.trim(); if (!v) return; $('#dlg').close(); done(v); };
+  i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+  dialog(title, i, el('button',{textContent:'OK', className:'main', onclick:go}));
+  i.focus();
+}
+
+/* passcode */
+async function hash(code, salt){
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + code));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2,'0')).join('');
+}
+const stored = () => JSON.parse(localStorage.getItem('reel-pass') || 'null');
+function withPass(done){
+  if (unlocked) return done();
+  const p = stored();
+  if (!p) return ask('Create a passcode (there is no reset)', '', first =>
+    ask('Type it again', '', async again => {
+      if (first !== again) return toast("Those didn't match");
+      const salt = crypto.randomUUID();
+      localStorage.setItem('reel-pass', JSON.stringify({salt, hash: await hash(first, salt)}));
+      unlocked = true; done();
+    }, 'password'), 'password');
+  ask('Enter passcode', '', async code => {
+    if (await hash(code, p.salt) !== p.hash) return toast('Wrong passcode');
+    unlocked = true; done();
+  }, 'password');
+}
+
+/* which videos are visible */
+const albumOf = v => albums.find(a => a.id === v.album);
+function feedList(){
+  if (filter) {
+    const a = albums.find(x => x.id === filter);
+    if (a && (!a.locked || unlocked) && (!a.hidden || showHidden)) return videos.filter(v => v.album === filter);
+    filter = null;
+  }
+  return videos.filter(v => { const a = albumOf(v); return !a || (!a.hidden && !a.locked); });
+}
+
+/* feed: one shared <video>, so iPhone keeps allowing sound after your first tap */
+const video = el('video',{playsInline:true, preload:'auto'});
+video.setAttribute('playsinline','');
+const observer = new IntersectionObserver(es => {
+  for (const e of es) if (e.isIntersecting && e.intersectionRatio >= .6) show(+e.target.dataset.i);
+}, {root: $('#feed'), threshold: .6});
+
+function stop(){
+  token++; video.pause(); video.removeAttribute('src'); video.load(); video.remove();
+  if (url) URL.revokeObjectURL(url);
+  url = null; currentFile = null; current = -1; $('#big').hidden = true; $('#bar').value = 0;
+}
+function renderFeed(startId){
+  observer.disconnect(); stop();
+  list = feedList();
+  const feed = $('#feed'); feed.replaceChildren();
+  const a = albums.find(x => x.id === filter);
+  $('#where').textContent = (a ? a.name : 'All videos') + ' ▾';
+  $('#where').hidden = $('#side').hidden = $('#bar').hidden = !list.length;
+  if (!list.length) {
+    feed.append(el('div',{className:'empty'},
+      el('h1',{textContent: a ? 'Nothing in ' + a.name : 'No videos yet'}),
+      el('p',{className:'note',textContent:'Videos you add stay on this phone.'}),
+      el('button',{className:'main',textContent:'Add videos',onclick:() => pick(filter)}),
+      a && el('button',{textContent:'Show all videos',onclick:() => { filter = null; renderFeed(); }})));
+    return;
+  }
+  list.forEach((v,i) => {
+    const s = el('div',{className:'slide'}, v.thumb && el('img',{src:v.thumb, alt:''}), el('div',{className:'cap',textContent:v.name}));
+    s.dataset.i = i; s.onclick = toggle; feed.append(s);
+  });
+  const at = Math.max(0, list.findIndex(v => v.id === startId));
+  feed.scrollTop = at * feed.clientHeight;
+  [...feed.children].forEach(s => observer.observe(s));
+}
+async function show(i){
+  if (i === current || !list[i] || $('#feedPage').hidden) return;
+  stop(); current = i;
+  const mine = token, file = await fileFor(list[i]);
+  if (mine !== token) return;
+  currentFile = file; url = URL.createObjectURL(file);
+  const slide = $('#feed').children[i];
+  slide.insertBefore(video, slide.querySelector('.cap'));
+  video.loop = prefs.loop; video.muted = prefs.muted; video.src = url;
+  if (prefs.auto) play(); else { video.load(); big('▶ Play'); }
+}
+function big(t){ $('#big').textContent = t; $('#big').hidden = false; }
+async function play(){
+  const mine = token;
+  try { await video.play(); if (mine === token) $('#big').hidden = true; }
+  catch (e) { if (mine === token && e.name !== 'AbortError') big('▶ Tap to play'); }
+}
+function toggle(){ if (video.paused) play(); else { video.pause(); big('▶ Play'); } }
+$('#big').onclick = play;
+video.onplaying = () => $('#big').hidden = true;
+video.onerror = () => { if (url) big("Can't play this file"); };
+video.ontimeupdate = () => { if (video.duration) $('#bar').value = video.currentTime / video.duration * 1000; };
+video.onended = () => {
+  if (!prefs.next) return big('↻ Replay');
+  const n = (current + 1) % list.length;
+  if (n === current) { video.currentTime = 0; return play(); }
+  $('#feed').scrollTo({top: n * $('#feed').clientHeight, behavior: n ? 'smooth' : 'auto'});
+};
+$('#bar').oninput = e => { if (video.duration) video.currentTime = e.target.value / 1000 * video.duration; };
+
+function paint(){
+  $('#bAuto').classList.toggle('on', prefs.auto);
+  $('#bNext').classList.toggle('on', prefs.next);
+  $('#bLoop').classList.toggle('on', prefs.loop);
+  $('#bSound').textContent = prefs.muted ? 'Muted' : 'Sound';
+  $('#bSound').classList.toggle('on', !prefs.muted);
+  video.loop = prefs.loop; video.muted = prefs.muted; savePrefs();
+}
+$('#bAuto').onclick = () => { prefs.auto = !prefs.auto; paint(); toast('Autoplay ' + (prefs.auto?'on':'off')); };
+$('#bNext').onclick = () => { prefs.next = !prefs.next; if (prefs.next) prefs.loop = false; paint(); toast(prefs.next?'Moves to the next video at the end':'Auto-skip off'); };
+$('#bLoop').onclick = () => { prefs.loop = !prefs.loop; if (prefs.loop) prefs.next = false; paint(); toast('Loop ' + (prefs.loop?'on':'off')); };
+$('#bSound').onclick = () => { prefs.muted = !prefs.muted; paint(); toast(prefs.muted?'Muted':'Sound on. Use the side buttons for volume.'); };
+
+/* sharing */
+async function share(files){
+  if (!navigator.canShare || !navigator.canShare({files})) return toast("Sharing files isn't supported here");
+  try { await navigator.share({files}); }
+  catch (e) { if (e.name !== 'AbortError') toast("Couldn't share. Try fewer videos."); }
+}
+$('#bShare').onclick = () => currentFile && share([currentFile]);
+
+$('#bMore').onclick = () => {
+  const v = list[current]; if (!v) return;
+  video.pause(); big('▶ Play');
+  dialog(v.name,
+    action('Rename', () => ask('Rename video', v.name, async name => { v.name = name; await write(['videos'], t => t.objectStore('videos').put(v)); renderFeed(v.id); })),
+    action('Move to album', () => moveDialog(v)),
+    action('Delete from Reel', () => dialog('Delete "' + v.name + '" from Reel?',
+      action('Delete', async () => { await write(['videos','files'], t => { t.objectStore('videos').delete(v.id); t.objectStore('files').delete(v.id); }); await load(); renderFeed(); }, true))));
+};
+function moveDialog(v){
+  const go = id => async () => { v.album = id; await write(['videos'], t => t.objectStore('videos').put(v)); await load(); renderFeed(v.id); toast('Moved'); };
+  dialog('Move to', action('No album', go(null)),
+    ...albums.filter(a => (unlocked || !a.locked) && (showHidden || !a.hidden)).map(a => action(a.name, go(a.id))));
+}
+$('#where').onclick = () => dialog('Watch', action('All videos', () => { filter = null; renderFeed(); }),
+  ...albums.filter(a => showHidden || !a.hidden).map(a => action((a.locked?'🔒 ':'') + a.name, () => openAlbum(a))));
+
+function openAlbum(a){
+  const go = () => { filter = a.id; tab(true); };
+  a.locked ? withPass(go) : go();
+}
+
+/* adding videos */
+function pick(albumId){ target = albumId; $('#pick').value = ''; $('#pick').click(); }
+function thumbnail(file){
+  return new Promise(done => {
+    const v = document.createElement('video'), u = URL.createObjectURL(file);
+    let finished = false;
+    const end = data => { if (finished) return; finished = true; clearTimeout(timer); v.removeAttribute('src'); URL.revokeObjectURL(u); done(data); };
+    const timer = setTimeout(() => end(''), 4000);
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.onloadeddata = () => v.currentTime = Math.min(.5, (v.duration || 1) / 2);
+    v.onseeked = () => {
+      try {
+        const k = Math.min(1, 480 / v.videoWidth), c = el('canvas',{width:v.videoWidth*k, height:v.videoHeight*k});
+        c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+        end(c.toDataURL('image/jpeg',.7));
+      } catch { end(''); }
+    };
+    v.onerror = () => end('');
+    v.src = u; v.load();
+  });
+}
+$('#pick').onchange = async e => {
+  const files = [...e.target.files]; if (!files.length) return;
+  if (navigator.storage?.persist) navigator.storage.persist();
+  let added = 0;
+  for (const f of files) {
+    toast('Saving ' + (added+1) + ' of ' + files.length + '…');
+    const meta = {id: crypto.randomUUID(), name: f.name.replace(/\.\w+$/,''), type: f.type || 'video/mp4',
+      size: f.size, album: target, added: Date.now(), thumb: await thumbnail(f)};
+    try {
+      await write(['videos','files'], t => { t.objectStore('videos').put(meta); t.objectStore('files').put(f, meta.id); });
+      added++;
+    } catch { break; }
+  }
+  await load();
+  toast(added === files.length ? 'Added ' + added : 'Added ' + added + ' of ' + files.length + '. The phone may be out of space.');
+  $('#albumPage').hidden ? renderFeed() : renderAlbums();
+};
+
+/* albums page */
+async function saveAlbum(a){ await write(['albums'], t => t.objectStore('albums').put(a)); await load(); renderAlbums(); }
+function albumMenu(a){
+  const mine = videos.filter(v => v.album === a.id);
+  const menu = () => dialog(a.name,
+    action('Add videos', () => pick(a.id)),
+    action('Rename', () => ask('Rename album', a.name, n => { a.name = n; saveAlbum(a); })),
+    action(a.hidden ? 'Unhide' : 'Hide', () => { a.hidden = !a.hidden; saveAlbum(a); if (a.hidden) toast('Hidden. Use "Show hidden" to get it back.'); }),
+    action(a.locked ? 'Remove lock' : 'Lock with passcode', () => withPass(() => { a.locked = !a.locked; saveAlbum(a); })),
+    mine.length && action('Share album', async () => {
+      toast('Getting videos ready…');
+      const files = await Promise.all(mine.map(fileFor));
+      dialog('Ready to share', action('Share ' + files.length + ' video' + (files.length>1?'s':''), () => share(files), true));
+    }),
+    action('Delete album', () => dialog('Delete "' + a.name + '"? Its videos move to All videos.',
+      action('Delete album', async () => {
+        await write(['albums','videos'], t => { t.objectStore('albums').delete(a.id); mine.forEach(v => t.objectStore('videos').put({...v, album:null})); });
+        await load(); renderAlbums();
+      }, true))));
+  a.locked ? withPass(menu) : menu();
+}
+async function renderAlbums(){
+  const p = $('#albumPage');
+  const rows = albums.filter(a => showHidden || !a.hidden).map(a => {
+    const mine = videos.filter(v => v.album === a.id);
+    const thumb = !a.locked && mine.find(v => v.thumb)?.thumb;
+    return el('div',{className:'card', onclick:() => openAlbum(a)},
+      thumb ? el('img',{src:thumb, alt:''}) : el('div',{className:'ph'}),
+      el('div',{className:'t'}, el('div',{textContent:(a.locked?'🔒 ':'') + a.name}),
+        el('small',{textContent: mine.length + ' video' + (mine.length===1?'':'s') + (a.hidden?' · hidden':'')})),
+      el('button',{textContent:'•••', ariaLabel:'Options for ' + a.name, onclick:e => { e.stopPropagation(); albumMenu(a); }}));
+  });
+  const usage = el('p',{className:'note'});
+  p.replaceChildren(el('h1',{textContent:'Albums'}),
+    el('div',{className:'row'},
+      el('button',{className:'main', textContent:'New album', onclick:() => ask('Album name', '', n => saveAlbum({id:crypto.randomUUID(), name:n, hidden:false, locked:false}))}),
+      el('button',{textContent:'Add videos', onclick:() => pick(null)}),
+      el('button',{textContent: showHidden ? 'Conceal hidden' : 'Show hidden', onclick:() => {
+        if (showHidden) { showHidden = false; return renderAlbums(); }
+        const go = () => { showHidden = true; renderAlbums(); };
+        stored() ? withPass(go) : go();
+      }}),
+      unlocked && el('button',{textContent:'Lock now', onclick:lockNow})),
+    ...rows, usage);
+  if (navigator.storage?.estimate) {
+    const {usage:u} = await navigator.storage.estimate();
+    usage.textContent = videos.length + ' videos · about ' + (u/1e6).toFixed(0) + ' MB used on this phone. Keep your originals in Photos.';
+  }
+}
+function tab(feed){
+  $('#feedPage').hidden = !feed; $('#albumPage').hidden = feed;
+  $('#feedPage').style.cssText = 'position:absolute;inset:0';
+  $('#tFeed').classList.toggle('on', feed); $('#tAlbums').classList.toggle('on', !feed);
+  if (feed) renderFeed(); else { observer.disconnect(); stop(); renderAlbums(); }
+}
+$('#tFeed').onclick = () => tab(true);
+$('#tAlbums').onclick = () => tab(false);
+
+function lockNow(){
+  unlocked = false; showHidden = false;
+  if ($('#dlg').open) $('#dlg').close();
+  tab(!$('#feedPage').hidden);
+}
+/* leaving the app re-locks everything */
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  if (unlocked || showHidden) lockNow(); else video.pause();
+});
+
+(async () => {
+  const open = indexedDB.open('reel', 1);
+  open.onupgradeneeded = () => {
+    open.result.createObjectStore('videos',{keyPath:'id'});
+    open.result.createObjectStore('albums',{keyPath:'id'});
+    open.result.createObjectStore('files');
+  };
+  db = await req(open);
+  await load(); paint(); tab(true);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+})().catch(() => toast("Couldn't open storage. Turn off Private Browsing and reload."));
+</script>
+</body>
+</html>
